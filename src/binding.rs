@@ -20,7 +20,6 @@ use std::collections::HashMap;
 use std::fmt::Debug;
 use std::fs;
 use std::path::PathBuf;
-use std::str;
 
 use crate::secret;
 
@@ -58,6 +57,7 @@ pub trait Binding {
     fn get_name(&self) -> String;
 
     /// Returns the contents of a `Binding` entry as a UTF-8 decoded `str`.  Any whitespace is trimmed.
+    /// Invalid UTF-8 sequences are replaced with U+FFFD.
     ///
     /// * `key` - the key of the entry to retrieve
     ///
@@ -65,9 +65,7 @@ pub trait Binding {
     fn get(&self, key: &str) -> Option<String> {
         return match self.get_as_bytes(key) {
             None => None,
-            Some(b) => Some(str::from_utf8(&b)
-                .map(|s| s.trim().to_string())
-                .unwrap()),
+            Some(b) => Some(String::from_utf8_lossy(&b).trim().to_string()),
         };
     }
 
@@ -224,6 +222,29 @@ mod tests {
         });
 
         assert_eq!(Some("test-secret-value".to_string()), b.get("test-secret-key"))
+    }
+
+    #[test]
+    fn get_utf8() {
+        let cases: &[(&str, &[u8], &str)] = &[
+            ("empty", b"", ""),
+            ("valid", " pässwörd\n".as_bytes(), "pässwörd"),
+            ("invalid byte", b" \xfftest\n", "\u{FFFD}test"),
+            ("consecutive invalid bytes", b" \xff\xfftest\n", "\u{FFFD}\u{FFFD}test"),
+            ("truncated sequence", b" test\xe2\x82", "test\u{FFFD}"),
+            ("interrupted sequence", b" \xe2(\xa1\n", "\u{FFFD}(\u{FFFD}"),
+            ("overlong sequence", b" \xc0\xaf\n", "\u{FFFD}\u{FFFD}"),
+            ("surrogate", b" \xed\xa0\x80\n", "\u{FFFD}\u{FFFD}\u{FFFD}"),
+        ];
+
+        for &(name, value, expected) in cases {
+            let b = HashMapBinding::new("test-name", HashMap::from([
+                ("test-secret-key".to_string(), value.to_vec()),
+            ]));
+
+            assert_eq!(Some(expected.to_string()), b.get("test-secret-key"), "{name}");
+            assert_eq!(Some(value.to_vec()), b.get_as_bytes("test-secret-key"), "{name}");
+        }
     }
 
     #[test]
